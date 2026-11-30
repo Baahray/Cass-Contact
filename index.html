@@ -305,6 +305,18 @@ button.ghead{width:100%;border:0;text-align:left;font:inherit;color:inherit;curs
 .mstatus.ok{background:var(--good-soft);color:var(--good)}
 .mstatus.bad{background:var(--miss-soft);color:var(--miss)}
 .mskip{align-self:center;background:none;border:0;color:var(--muted);font:inherit;font-size:.88rem;text-decoration:underline;padding:6px;cursor:pointer}
+.cell.away{background-image:repeating-linear-gradient(135deg,transparent 0 5px,color-mix(in srgb,var(--pend) 28%,transparent) 5px 7px)}
+.strip i.away{background-image:repeating-linear-gradient(135deg,transparent 0 3px,color-mix(in srgb,var(--pend) 55%,transparent) 3px 5px)}
+.legend .aw::before{background:repeating-linear-gradient(135deg,transparent 0 3px,var(--pend) 3px 5px)}
+.awaybanner{background:var(--pend-soft);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
+.awaycard{display:flex;flex-direction:column;gap:4px;width:100%;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px;font:inherit;color:inherit;cursor:pointer}
+.awaycard .aw1{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline}
+.awaycard .aw2{font-size:.9rem;overflow-wrap:anywhere}
+.awaylist{background:var(--surface);border:1px solid var(--line);border-radius:16px;margin-top:12px}
+.awaylist summary{display:flex;justify-content:space-between;padding:14px;cursor:pointer;list-style:none}
+.awaylist summary::-webkit-details-marker{display:none}
+.awayitems{display:flex;flex-direction:column;gap:8px;padding:0 12px 12px}
+.tag.awt{border-color:var(--pend);color:var(--pend);white-space:normal}
 </style>
 </head>
 <body>
@@ -330,6 +342,7 @@ button.ghead{width:100%;border:0;text-align:left;font:inherit;color:inherit;curs
       <div class="entries" id="pendingList"></div>
     </section>
 
+    <div id="todayAway"></div>
     <section>
       <div class="sechead"><h2>Today</h2><span class="muted small mono" id="todayDate"></span></div>
       <div class="entries" id="todayList"></div>
@@ -352,7 +365,9 @@ button.ghead{width:100%;border:0;text-align:left;font:inherit;color:inherit;curs
       </div>
       <div class="grid7" id="calGrid"></div>
       <div class="legend" id="calLegend"></div>
+      <button class="secondary" type="button" data-awaynew style="margin-top:12px">+ Add away period (holiday, medical)</button>
     </div>
+    <div id="dayAway"></div>
     <section>
       <div class="sechead"><h2 id="dayTitle"></h2><span class="muted small" id="dayCount"></span></div>
       <div class="entries" id="dayList"></div>
@@ -372,6 +387,7 @@ button.ghead{width:100%;border:0;text-align:left;font:inherit;color:inherit;curs
       </div>
     </div>
     <button class="secondary" id="btnExport" type="button" style="margin-top:10px">Export or back up</button>
+    <div id="awayList"></div>
     <div id="logList" style="margin-top:14px;display:flex;flex-direction:column;gap:10px"></div>
   </div>
 </div>
@@ -402,9 +418,9 @@ button.ghead{width:100%;border:0;text-align:left;font:inherit;color:inherit;curs
 (function(){
 "use strict";
 // ---------- state ----------
-const APP_VERSION="15";
+const APP_VERSION="16";
 const DEFAULT_CFG={child:"Cass",phones:{mum:{label:"Christie",number:""},gran:{label:"May",number:""}},others:[]};
-const S={monthly:{done:{}},monthlyLoaded:false,monthSkip:null,monthBusy:false,monthReady:null,open:new Set(),days:{},entries:[],cfg:JSON.parse(JSON.stringify(DEFAULT_CFG)),cfgLoaded:false,db:null,assets:null,downloads:null,
+const S={away:[],monthly:{done:{}},monthlyLoaded:false,monthSkip:null,monthBusy:false,monthReady:null,open:new Set(),days:{},entries:[],cfg:JSON.parse(JSON.stringify(DEFAULT_CFG)),cfgLoaded:false,db:null,assets:null,downloads:null,
   canWrite:true,lastBackup:null,backupLoaded:false,
   dbState:"loading",tab:"today",selDay:null,month:null,logFilter:"all",activeCallId:null,hiddenAt:null};
 const $=id=>document.getElementById(id);
@@ -560,6 +576,7 @@ function logContact(type,who){
 
 // ---------- rendering ----------
 function render(){
+  try{renderAway()}catch(_){}
   $("hTitle").textContent="Calls to "+child();
   $("controls").hidden=!S.canWrite;$("btnSettings").hidden=!S.canWrite;
   renderBanners();renderPad();renderPending();renderToday();renderSummary();
@@ -603,6 +620,7 @@ function moreSheet(){
     <div class="menu">
       <button type="button" data-menu="in"><b>They contacted me</b><span>A call or text from Christie, May, Cass or anyone else, including missed calls</span></button>
       <button type="button" data-menu="note"><b>Add a note</b><span>A cancelled visit, missed handover or event</span></button>
+      <button type="button" data-awaynew><b>Away period</b><span>Holiday or medical dates when contact drops, with the reason</span></button>
       <button type="button" data-menu="past"><b>Past events</b><span>Calls or texts you didn't log at the time, one or several at once</span></button>
     </div>`,{kind:"menu"});
 }
@@ -653,6 +671,7 @@ function entryCore(e,opts={}){
   if(dirOf(e)==="in"&&e.type!=="note")tags.push(e.replyTo?`<span class="tag">${e.type==="call"?"called back after your text":"reply to your text"}</span>`:'<span class="tag">they contacted you</span>');
   if(e.via==="whatsapp"&&dirOf(e)==="out")tags.push('<span class="tag wa">WhatsApp</span>');
   if(e.backfilled)tags.push('<span class="tag">added later</span>');
+  {const aw=awayOn(dayKey(e.at));if(aw.length)tags.push(`<span class="tag awt">during away period: ${esc(aw.map(a=>awayWho(a)+" "+awayKind(a.kind).toLowerCase()).join(", "))}</span>`)}
   if((e.history||[]).some(h=>Object.keys(h.changes||{}).some(k=>k!=="attachments"&&k!=="thread")))tags.push('<span class="tag">edited</span>');
   if(e.test)tags.push('<span class="tag" style="border-color:var(--pend);color:var(--pend);font-weight:700">test</span>');
   else if(e.voided)tags.push('<span class="tag">marked as mistake</span>');
@@ -692,7 +711,8 @@ function countParts(list){
 function dayDrop(k,list,title,withShots){
   const key="d:"+k;const open=S.open.has(key);
   const nDay=((S.days[k]||{}).shots||[]).length,nEnt=list.reduce((a,x)=>a+(x.attachments||[]).length,0),nShots=nDay+nEnt;
-  const summary=[list.length?list.length+" event"+(list.length===1?"":"s"):"",countParts(list),nShots?nShots+" screenshot"+(nShots===1?"":"s"):""].filter(Boolean).join(" · ");
+  const aw=awayOn(k);
+  const summary=[aw.length?"Away: "+aw.map(a=>awayWho(a)+" "+awayKind(a.kind).toLowerCase()).join(", "):"",list.length?list.length+" event"+(list.length===1?"":"s"):"",countParts(list),nShots?nShots+" screenshot"+(nShots===1?"":"s"):""].filter(Boolean).join(" · ");
   const real=list.filter(x=>!x.voided&&!x.test);const spoke=real.some(x=>x.outcome==="spoke");const tried=real.some(isOutContact);
   const pill=spoke?`<span class="pill good">Spoke to ${esc(child())}</span>`:tried?`<span class="pill mid">Didn't reach ${esc(child())}</span>`:"";
   return `<div class="daydrop${open?" open":""}"><button type="button" class="ddhead" data-toggle="${esc(key)}" aria-expanded="${open}">
@@ -745,14 +765,73 @@ function stats(days){
   let usualAt=null;if(firsts.length){const m=firsts[Math.floor(firsts.length/2)];const d=new Date();d.setHours(Math.floor(m/60),m%60,0,0);usual=fmtTime(d);usualAt=d}
   return {keys,byDay,tried,spoke,calls,texts,incoming,usual,usualAt};
 }
-function legendHTML(){return `<span class="g">Spoke to ${esc(child())}</span><span class="m">Tried, didn't speak</span><span>Nothing logged</span>`}
+const AWAY_KINDS=[["holiday","Holiday"],["medical","Medical"],["other","Other"]];
+const awayKind=k=>(AWAY_KINDS.find(x=>x[0]===k)||AWAY_KINDS[2])[1];
+const awayWho=a=>a.who==="me"?"Me":child();
+const awayOn=k=>S.away.filter(a=>a.from<=k&&k<=a.to);
+const awayDays=a=>Math.round((fromKey(a.to)-fromKey(a.from))/864e5)+1;
+const awayRange=a=>{const f=fromKey(a.from),t=fromKey(a.to);const o={day:"numeric",month:"short"};return a.from===a.to?f.toLocaleDateString([], {...o,year:"numeric"}):f.toLocaleDateString([],o)+" – "+t.toLocaleDateString([], {...o,year:"numeric"})};
+const awayTitle=a=>`${awayWho(a)} ${a.who==="me"?"away":"away"}: ${awayKind(a.kind)}`;
+function awayCard(a,compact){
+  return `<button type="button" class="awaycard" data-awayedit="${esc(a.id)}">
+    <span class="aw1"><b>${esc(awayWho(a))} · ${esc(awayKind(a.kind))}</b><span class="mono small">${esc(awayRange(a))} · ${awayDays(a)} day${awayDays(a)===1?"":"s"}</span></span>
+    ${compact?"":`<span class="aw2">${esc(a.reason)}</span>`}</button>`;
+}
+function renderAway(){
+  const tk=dayKey(new Date());const now=awayOn(tk);
+  $("todayAway").innerHTML=now.length?`<div class="awaybanner"><span class="label">Away period today</span>${now.map(a=>awayCard(a)).join("")}</div>`:"";
+  if(S.tab==="cal"){const on=awayOn(S.selDay);$("dayAway").innerHTML=on.length?`<section style="margin-top:16px"><div class="awaybanner"><span class="label">Away on this day</span>${on.map(a=>awayCard(a)).join("")}</div></section>`:""}
+  if(S.tab==="log"){$("awayList").innerHTML=S.away.length?`<details class="awaylist"><summary><b>Away periods</b><span class="small muted">${S.away.length}</span></summary><div class="awayitems">${S.away.map(a=>awayCard(a)).join("")}<button class="secondary" type="button" data-awaynew>+ Add away period</button></div></details>`:""}
+}
+function awaySheet(id,fromDefault){
+  const a=id?S.away.find(x=>x.id===id):null;const today=dayKey(new Date());
+  const v={from:a?a.from:(fromDefault||today),to:a?a.to:(fromDefault||today),who:a?a.who:"cass",kind:a?a.kind:"holiday",reason:a?a.reason:""};
+  openSheet(`
+    <div class="sh"><div><h2>${a?"Edit away period":"Away period"}</h2><div class="muted small">Mark days when contact is expected to drop, with the reason. It shows on the calendar and in your reports.</div></div>${closeBtn}</div>
+    <div class="row2"><div class="field"><label class="label" for="aFrom">From</label><input id="aFrom" type="date" value="${v.from}"></div>
+      <div class="field"><label class="label" for="aTo">To</label><input id="aTo" type="date" value="${v.to}"></div></div>
+    <div class="field"><span class="label">Who is away</span><div class="pseg"><button type="button" data-awho="cass" aria-pressed="${v.who==="cass"}">${esc(child())}</button><button type="button" data-awho="me" aria-pressed="${v.who==="me"}">Me</button></div></div>
+    <div class="field"><span class="label">Reason type</span><div class="pseg">${AWAY_KINDS.map(([k,l])=>`<button type="button" data-akind="${k}" aria-pressed="${v.kind===k}">${l}</button>`).join("")}</div></div>
+    <div class="field"><label class="label" for="aReason">Reason (required)</label><textarea id="aReason" placeholder="e.g. Cass on holiday with his mum in Spain, no signal most days">${esc(v.reason)}</textarea></div>
+    <button class="primary" type="button" data-asave>${a?"Save changes":"Save away period"}</button>
+    ${a?`<div class="facts" style="font-size:.82rem"><span class="muted">Added</span><span class="mono">${esc(fmtStamp(a.createdAt))}</span></div>
+      ${(a.history||[]).length?`<div class="hist"><span class="label">Edit history</span>${a.history.map(h=>`<div><span class="mono">${esc(fmtStamp(h.at))}</span> · ${esc(h.note)}</div>`).join("")}</div>`:""}
+      <div id="aDelZone"><button class="danger" type="button" data-adelask>Delete away period</button></div>`:""}
+  `,{kind:"away",id:id||null,who:v.who,akind:v.kind});
+}
+document.addEventListener("click",async ev=>{
+  const t=ev.target.closest("[data-awaynew],[data-awayedit],[data-awho],[data-akind],[data-asave],[data-adelask],[data-adelyes],[data-adelno]");if(!t)return;const D=t.dataset;
+  if(D.awaynew!==undefined){awaySheet(null,S.tab==="cal"?S.selDay:null);return}
+  if(D.awayedit){awaySheet(D.awayedit);return}
+  if(!sheetCtx||sheetCtx.kind!=="away")return;
+  if(D.awho){sheetCtx.who=D.awho;document.querySelectorAll("[data-awho]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.awho===D.awho));return}
+  if(D.akind){sheetCtx.akind=D.akind;document.querySelectorAll("[data-akind]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.akind===D.akind));return}
+  if(D.asave!==undefined){
+    const from=$("aFrom").value,to=$("aTo").value,reason=$("aReason").value.trim();
+    if(!from||!to){toast("Choose the from and to dates");return}
+    if(to<from){toast("The 'to' date is before the 'from' date");return}
+    if(!reason){toast("Write the reason. It's required.");$("aReason").focus();return}
+    const now=new Date().toISOString();const id=sheetCtx.id;const old=id?S.away.find(x=>x.id===id):null;
+    const rec={from,to,who:sheetCtx.who,kind:sheetCtx.akind,reason,createdAt:old?old.createdAt:now,history:old?[...(old.history||[])]:[]};
+    if(old){const ch=[];if(old.from!==from||old.to!==to)ch.push(`dates ${awayRange(old)} → ${awayRange(rec)}`);if(old.who!==rec.who)ch.push(`who ${awayWho(old)} → ${awayWho(rec)}`);if(old.kind!==rec.kind)ch.push(`type ${awayKind(old.kind)} → ${awayKind(rec.kind)}`);if(old.reason!==reason)ch.push("reason changed");if(ch.length)rec.history.push({at:now,note:"changed "+ch.join("; ")})}
+    const nid=id||newId();closeSheet();
+    S.away=[...S.away.filter(x=>x.id!==nid),{id:nid,...rec}].sort((a,b)=>a.from<b.from?1:-1);render();
+    try{await S.db.collection("away").doc(nid).set(rec);toast(old?"Away period updated":"Away period saved")}catch(_){toast("Couldn't save that. Try again.")}
+    return}
+  if(D.adelask!==undefined){$("aDelZone").innerHTML=`<div class="confirm">Delete this away period? It will be removed from the calendar and reports.<div class="row2"><button class="secondary" type="button" data-adelno>Keep it</button><button class="danger" type="button" data-adelyes>Delete</button></div></div>`;return}
+  if(D.adelno!==undefined){awaySheet(sheetCtx.id);return}
+  if(D.adelyes!==undefined){const id=sheetCtx.id;closeSheet();S.away=S.away.filter(x=>x.id!==id);render();try{await S.db.collection("away").doc(id).delete();toast("Away period deleted")}catch(_){}}
+});
+function legendHTML(){return `<span class="g">Spoke to ${esc(child())}</span><span class="m">Tried, didn't speak</span><span>Nothing logged</span>${S.away.length?`<span class="aw">Away period</span>`:""}`}
 function renderSummary(){
   const s=stats(30);
-  const strip=s.keys.map(k=>`<i class="${dayStatus(k,s.byDay)}" title="${esc(fmtDay(fromKey(k)))}"></i>`).join("");
+  const strip=s.keys.map(k=>`<i class="${dayStatus(k,s.byDay)}${awayOn(k).length?" away":""}" title="${esc(fmtDay(fromKey(k)))}"></i>`).join("");
+  const awayK=s.keys.filter(k=>awayOn(k).length);const triedNotAway=s.keys.filter(k=>!awayOn(k).length&&(s.byDay[k]||[]).some(isOutContact)).length;
   $("summary").innerHTML=`
     <div class="label">Days you reached out</div>
     <div class="big mono" style="margin-top:6px">${s.tried}<small> of 30 days</small></div>
     <div class="strip" aria-hidden="true">${strip}</div>
+    ${awayK.length?`<div class="small" style="margin-top:8px"><b>${triedNotAway} of ${30-awayK.length}</b> <span class="muted">days, leaving out ${awayK.length} away day${awayK.length===1?"":"s"} (${[...new Set(awayK.flatMap(k=>awayOn(k).map(a=>awayWho(a)+" "+awayKind(a.kind).toLowerCase())))].join(", ")})</span></div>`:""}
     <div class="legend">${legendHTML()}</div>
     <div class="statrow">
       <div class="stat"><div class="label">Spoke to ${esc(child())}</div><div class="v mono">${s.spoke} ${s.spoke===1?"day":"days"}</div></div>
@@ -773,7 +852,8 @@ function renderCal(){
   for(let d=1;d<=nDays;d++){
     const k=dayKey(new Date(y,mo,d));const st=dayStatus(k,byDay);const l=byDay[k]||[];
     const n=l.filter(e=>e.type!=="note").length;const hasNote=l.some(e=>e.type==="note");
-    h+=`<button type="button" class="cell ${st}${k===todayK?" today":""}${k===S.selDay?" sel":""}" data-day="${k}" aria-label="${esc(fmtDayLong(fromKey(k)))}, ${l.length} entries">${hasNote?'<span class="nt"></span>':""}<span class="mono">${d}</span>${n?`<span class="n mono">${n}×</span>`:""}</button>`;
+    const aw=awayOn(k).length;
+    h+=`<button type="button" class="cell ${st}${aw?" away":""}${k===todayK?" today":""}${k===S.selDay?" sel":""}" data-day="${k}" aria-label="${esc(fmtDayLong(fromKey(k)))}, ${l.length} entries">${hasNote?'<span class="nt"></span>':""}<span class="mono">${d}</span>${n?`<span class="n mono">${n}×</span>`:""}</button>`;
   }
   $("calGrid").innerHTML=h;
   const list=S.entries.filter(e=>dayKey(e.at)===S.selDay).slice().reverse();
@@ -1175,7 +1255,7 @@ function rangeEntries(r){
 function typeName(e){if(e.type==="note")return "Note";if(e.replyTo)return e.type==="call"?"Called back (reply to my text)":"Reply to my text";return (e.type==="call"?"Call":"Text")+(dirOf(e)==="in"?" received":" made")}
 function rowOf(e){
   const o=outcomeOf(e);
-  const notes=[];const gm=groupMembers(e).filter(x=>!x.test);if(gm.length>=2){const ord=gm.slice().sort((a,b)=>new Date(a.at)-new Date(b.at));notes.push("step "+(ord.findIndex(x=>x.id===e.id)+1)+" of "+gm.length+" in one attempt")}if(e.via==="whatsapp")notes.push("via WhatsApp");if(e.backfilled)notes.push("added later");{const ed=(e.history||[]).filter(h=>Object.keys(h.changes||{}).some(k=>k!=="attachments"&&k!=="thread")).length;if(ed)notes.push("edited "+ed+"x")}if(e.voided)notes.push("marked as mistake");if((e.attachments||[]).length)notes.push(e.attachments.length+" screenshot(s)");
+  const notes=[];const gm=groupMembers(e).filter(x=>!x.test);if(gm.length>=2){const ord=gm.slice().sort((a,b)=>new Date(a.at)-new Date(b.at));notes.push("step "+(ord.findIndex(x=>x.id===e.id)+1)+" of "+gm.length+" in one attempt")}if(e.via==="whatsapp")notes.push("via WhatsApp");{const aw=awayOn(dayKey(e.at));if(aw.length)notes.push("during away period ("+aw.map(a=>awayWho(a)+" "+awayKind(a.kind).toLowerCase()).join(", ")+")")}if(e.backfilled)notes.push("added later");{const ed=(e.history||[]).filter(h=>Object.keys(h.changes||{}).some(k=>k!=="attachments"&&k!=="thread")).length;if(ed)notes.push("edited "+ed+"x")}if(e.voided)notes.push("marked as mistake");if((e.attachments||[]).length)notes.push(e.attachments.length+" screenshot(s)");
   const result=e.type==="note"?catLabel(e.category):(o?o.label:(e.type==="text"?"No reply marked":"Not recorded"));
   return {date:new Date(e.at).toLocaleDateString(),time:fmtTime(e.at),uk:ukStamp(e.at),type:typeName(e),phone:e.type==="note"?"":(e.toLabel||"")+(e.toNumber?" ("+e.toNumber+")":""),
     result,comment:[e.comment||"",...(e.thread||[]).map(m=>(m.from==="me"?"Me":(e.toLabel||"Them"))+(m.at?" ("+fmtTime(m.at)+")":"")+": "+m.text)].filter(Boolean).join("\n"),logged:fmtStamp(e.loggedAt),answered:e.outcomeAt&&dirOf(e)==="out"?fmtStamp(e.outcomeAt):"",notes:notes.join(", ")};
@@ -1205,6 +1285,7 @@ async function restoreBackup(file){
   let added=0,skipped=0;
   for(const [id,url] of Object.entries(data.screenshots||{})){try{const b=await (await fetch(url)).blob();await LocalStore.blobs.put(b,id)}catch(_){}}
   for(const e of data.entries){if(!e||!e.id)continue;if(getEntry(e.id)){skipped++;continue}const {id,...d}=e;await S.db.collection("log").doc(id).set(d);added++}
+  for(const a of (data.away||[])){if(!a||!a.id||S.away.some(x=>x.id===a.id))continue;const {id,...d}=a;await S.db.collection("away").doc(id).set(d)}
   for(const [k,d] of Object.entries(data.days||{})){const cur=((S.days[k]||{}).shots)||[];const ids=new Set(cur.map(a=>a.id));const merged=[...cur,...((d&&d.shots)||[]).filter(a=>!ids.has(a.id))];await S.db.collection("days").doc(k).set({shots:merged})}
   if(data.config&&(!contact("mum").number&&!contact("gran").number)){await S.db.doc("config/main").set(data.config)}
   closeSheet();toast(`Restored ${added} ${added===1?"entry":"entries"}${skipped?`, ${skipped} already here`:""}`);
@@ -1214,7 +1295,7 @@ async function exportBackup(){
   const shots={};
   const all=[...S.entries.flatMap(e=>e.attachments||[]),...Object.values(S.days).flatMap(d=>d.shots||[])];
   for(const a of all){if(shots[a.id])continue;try{const b=await LocalStore.blobs.get(a.id);if(b)shots[a.id]=await blobToData(b)}catch(_){}}
-  const ok=await save(`contact-log-backup-${dayKey(new Date())}.json`,JSON.stringify({app:"calls-to-cass",version:2,exported:new Date().toISOString(),timezone:tz,config:S.cfg,entries:S.entries,days:S.days,screenshots:shots}));
+  const ok=await save(`contact-log-backup-${dayKey(new Date())}.json`,JSON.stringify({app:"calls-to-cass",version:2,exported:new Date().toISOString(),timezone:tz,config:S.cfg,away:S.away,entries:S.entries,days:S.days,screenshots:shots}));
   if(ok){const at=new Date().toISOString();S.lastBackup=at;render();if(S.db){try{await S.db.doc("config/backup").set({lastAt:at})}catch(_){}}}
 }
 function pdfImage(id){
@@ -1268,10 +1349,23 @@ async function buildReport({list,start,end,period,span,withShots,name,onProgress
   const lv=list.filter(e=>!e.voided);const out=lv.filter(isOutContact);
   const byOut=groupByDay(out);const byAll=groupByDay(lv);
   const spoke=Object.keys(byAll).filter(k=>byAll[k].some(e=>e.outcome==="spoke")).length;
-  const lines=[`Days I called or texted: ${Object.keys(byOut).length} of ${span}`,`Days I spoke to ${child()}: ${spoke}`,
+  const rS=start?dayKey(start):(list.length?dayKey(list[0].at):dayKey(new Date())),rE=end?dayKey(end):dayKey(new Date());
+  const awayIn=S.away.filter(a=>a.to>=rS&&a.from<=rE).slice().sort((a,b)=>a.from<b.from?-1:1);
+  const awaySet=new Set();for(const a of awayIn){for(let d=fromKey(a.from>rS?a.from:rS);dayKey(d)<=(a.to<rE?a.to:rE);d=new Date(d.getFullYear(),d.getMonth(),d.getDate()+1))awaySet.add(dayKey(d))}
+  const outNotAway=Object.keys(byOut).filter(k=>!awaySet.has(k)).length;
+  const lines=[`Days I called or texted: ${Object.keys(byOut).length} of ${span}`+(awaySet.size?`. Leaving out ${awaySet.size} away day${awaySet.size===1?"":"s"} (see below): ${outNotAway} of ${Math.max(0,span-awaySet.size)}.`:""),`Days I spoke to ${child()}: ${spoke}`,
     `Calls made: ${out.filter(e=>e.type==="call").length}. Texts sent: ${out.filter(e=>e.type==="text").length}. Replies to my texts: ${lv.filter(e=>e.replyTo||(e.thread||[]).some(m=>m.from==="them")).length}. They contacted me first: ${lv.filter(e=>e.type!=="note"&&dirOf(e)==="in"&&!e.replyTo).length}. Notes: ${lv.filter(e=>e.type==="note").length}.`];
   if(withShots&&figs.length)lines.push(`Screenshots: ${figs.length}, shown at the end of this report as Fig 1 to Fig ${figs.length}.`);
   doc.setFontSize(10.5);for(const l of lines){const t=doc.splitTextToSize(l,W-80);doc.text(t,40,y);y+=t.length*14}
+  if(awayIn.length){
+    doc.setFont("helvetica","bold");doc.setFontSize(11);doc.text("Away periods (reduced contact expected)",40,y+10);doc.setFont("helvetica","normal");
+    doc.autoTable({startY:y+16,head:[["From","To","Days","Who","Type","Reason","Added"]],
+      body:awayIn.map(a=>[fromKey(a.from).toLocaleDateString(),fromKey(a.to).toLocaleDateString(),String(awayDays(a)),a.who==="me"?"Me (father)":child(),awayKind(a.kind),a.reason+((a.history||[]).length?" (edited)":""),fmtStamp(a.createdAt)]),
+      styles:{fontSize:7.5,cellPadding:3,overflow:"linebreak"},headStyles:{fillColor:[120,120,140]},
+      columnStyles:{0:{cellWidth:52},1:{cellWidth:52},2:{cellWidth:30},3:{cellWidth:52},4:{cellWidth:46},5:{cellWidth:"auto"},6:{cellWidth:70}},
+      margin:{left:30,right:30,bottom:40}});
+    y=doc.lastAutoTable.finalY+8;
+  }
   const footer="“Logged at” is when the entry was saved in the app. Entries “added later” were entered after the contact. Edits are kept, not overwritten.";
   doc.autoTable({startY:y+8,head:[["Date","My time",UK_LABEL()+" time","Type","Person","Result","Comment","Logged at","Notes"]],
     body:rows.map(x=>[x.date,x.time,x.uk,x.type,x.phone,x.result,x.comment,x.logged,x.notes]),
@@ -1514,6 +1608,7 @@ render();
   try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(_){}
   db.doc("config/main").onSnapshot(s=>{if(s.exists){const d=s.data();S.cfg={...DEFAULT_CFG,...d,phones:{...DEFAULT_CFG.phones,...(d.phones||{})},others:(Array.isArray(d.others)?d.others:[]).map((o,i)=>o&&o.id?o:{...o,id:"o_legacy"+i+"_"+String(o&&o.label||"").toLowerCase().replace(/[^a-z0-9]/g,"")})}}S.cfgLoaded=true;render()},()=>{});
   db.doc("config/backup").onSnapshot(s=>{S.lastBackup=s.exists?(s.data().lastAt||null):null;S.backupLoaded=true;render()},()=>{});
+  db.collection("away").onSnapshot(s=>{S.away=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.from<b.from?1:-1);render()},()=>{});
   db.collection("days").onSnapshot(s=>{const m={};s.docs.forEach(d=>{m[d.id]=d.data()});S.days=m;render()},()=>{});
   db.doc("config/monthly").onSnapshot(s=>{S.monthly=s.exists?{done:{},...s.data()}:{done:{}};S.monthlyLoaded=true;setTimeout(checkMonthly,300)},()=>{});
   db.collection("log").onSnapshot(s=>{S.entries=s.docs.map(d=>({id:d.id,...d.data()}));sortEntries();S.dbState="ready";render();setTimeout(checkMonthly,300);
